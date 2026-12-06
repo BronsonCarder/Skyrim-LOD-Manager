@@ -503,5 +503,99 @@ Test("ZIP64 entry-count archive verifies all 65,536 entries", () => WithOutput((
     Check(receipt.FileCount == count && receipt.SourceBytes == 0);
 }));
 
+// Storage tests use synthetic volumes and recorded reference sizes, not live game data.
+const long GB = 1_000_000_000L;
+Test("development size baseline uses actual recorded output, not corrupt archive", () =>
+{
+    var samples = StorageEstimation.DevelopmentSamples;
+    Check(samples.Sum(x => x.OutputBytes) == 19669873599L);
+    Check(samples.Sum(x => x.ArchiveBytes!.Value) == 11147532310L);
+    var e = StorageEstimation.Estimate(LodStage.DynDOLOD, "new", "zip", Array.Empty<SizeSample>());
+    Check(e.OutputBytes == 15459364185L && e.ArchiveBytes == e.OutputBytes);
+    Check(!e.Calibrated && e.MatchingSamples == 0);
+});
+Test("failed runs and mismatched profiles cannot train size model", () =>
+{
+    var h = new[] { new SizeSample(LodStage.DynDOLOD, "p", "zip", 100, 40, SampleOutcome.ArchiveVerified),
+        new SizeSample(LodStage.DynDOLOD, "p", "zip", 9999, 9999, SampleOutcome.Failed),
+        new SizeSample(LodStage.DynDOLOD, "other", "zip", 8888, 8888, SampleOutcome.ArchiveVerified) };
+    var e = StorageEstimation.Estimate(LodStage.DynDOLOD, "p", "zip", h);
+    Check(e.OutputBytes == 125 && e.ArchiveBytes == 50 && e.MatchingSamples == 1);
+});
+Test("compression estimates are method-specific and require verified archives", () =>
+{
+    var h = new[] { new SizeSample(LodStage.TexGen, "p", "rar", 100, 20, SampleOutcome.ArchiveVerified),
+        new SizeSample(LodStage.TexGen, "p", "zip", 110, 10, SampleOutcome.OutputOnly) };
+    var e = StorageEstimation.Estimate(LodStage.TexGen, "p", "zip", h);
+    Check(e.OutputBytes == 138 && e.ArchiveBytes == 138);
+    Check(StorageEstimation.Estimate(LodStage.TexGen, "p", "rar", h).ArchiveBytes == 25);
+});
+Test("decimal GB rounds upward without overflow", () =>
+{
+    Check(StorageEstimation.RoundUpDecimalGb(0) == 0);
+    Check(StorageEstimation.RoundUpDecimalGb(GB) == 1);
+    Check(StorageEstimation.RoundUpDecimalGb(GB + 1) == 2);
+    Check(StorageEstimation.RoundUpDecimalGb(long.MaxValue) == 9223372037L);
+});
+Test("source and archive simultaneously allocated on same volume", () =>
+{
+    var e = StoragePlan.Evaluate(new[] { new Allocation("source", "C", 12367491348L, 0, 3),
+        new Allocation("archive", "c", 8290329144L, 1, int.MaxValue) }).Single();
+    Check(e.PeakAdditionalBytes == 20657820492L && e.FinalAdditionalBytes == 8290329144L);
+});
+Test("separate volume peaks are never combined into single-drive demand", () =>
+{
+    var e = StoragePlan.Evaluate(new[] { new Allocation("source", "C", 12 * GB, 0, 3),
+        new Allocation("archive", "D", 8 * GB, 1, int.MaxValue) });
+    Check(e.Single(x => x.VolumeId == "C").PeakAdditionalBytes == 12 * GB);
+    Check(e.Single(x => x.VolumeId == "D").PeakAdditionalBytes == 8 * GB);
+});
+Test("verified reclaim reduces subsequent additional demand only after boundary", () =>
+{
+    var e = StoragePlan.Evaluate(new[] { new Allocation("old", "C", 8 * GB, 0, 2, true),
+        new Allocation("new", "C", 10 * GB, 1, int.MaxValue),
+        new Allocation("temp", "C", 5 * GB, 3, 4) }).Single();
+    Check(e.PeakAdditionalBytes == 10 * GB && e.FinalAdditionalBytes == 2 * GB);
+});
+Test("same boundary counts starts before reclamation", () =>
+{
+    var e = StoragePlan.Evaluate(new[] { new Allocation("source", "C", 12 * GB, 0, 2),
+        new Allocation("staging", "C", 12 * GB, 2, int.MaxValue) }).Single();
+    Check(e.PeakAdditionalBytes == 24 * GB);
+});
+Test("duplicate physical allocation rejected rather than double-counting hardlinks", () =>
+{
+    Throws<ArgumentException>(() => StoragePlan.Evaluate(new[] { new Allocation("shared", "C", GB, 0, 2),
+        new Allocation("shared", "C", GB, 1, int.MaxValue) }));
+});
+Test("estimation warning is separate from measured immediate write stop", () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var reading = new VolumeReading("C", 18 * GB, now);
+    var warning = StorageSafety.Assess("C", reading, 21 * GB, GB, 0, now, TimeSpan.FromSeconds(10));
+    var stop = StorageSafety.Assess("C", reading, 21 * GB, GB, 18 * GB, now, TimeSpan.FromSeconds(10));
+    Check(warning.Risk == VolumeRisk.EstimateExceedsFreeSpace && stop.Risk == VolumeRisk.StopBeforeWrite);
+});
+Test("stale, missing, future and wrong-volume samples are unknown", () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    foreach (VolumeReading? reading in new VolumeReading?[] { null, new("D", 100 * GB, now),
+        new("C", 100 * GB, now.AddSeconds(-11)), new("C", 100 * GB, now.AddSeconds(1)) })
+        Check(StorageSafety.Assess("C", reading, GB, GB, GB, now, TimeSpan.FromSeconds(10)).Risk == VolumeRisk.Unknown);
+});
+Test("external space consumption after preflight changes safety decision", () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var first = new VolumeReading("C", 100 * GB, now);
+    var second = new VolumeReading("C", 2 * GB, now.AddSeconds(5));
+    Check(StorageSafety.Assess("C", first, 20 * GB, GB, GB, now, TimeSpan.FromSeconds(10)).Risk == VolumeRisk.Clear);
+    Check(StorageSafety.Assess("C", second, 20 * GB, 2 * GB, GB, second.ObservedAt, TimeSpan.FromSeconds(10)).Risk == VolumeRisk.StopBeforeWrite);
+    var history = StorageSafety.Observe(second, StorageSafety.Observe(first));
+    Check(history.ObservedPeakFreeSpaceLoss == 98 * GB);
+    history = StorageSafety.Observe(new("C", 90 * GB, now.AddSeconds(6)), history);
+    Check(history.ObservedPeakFreeSpaceLoss == 98 * GB && history.LatestAvailableBytes == 90 * GB);
+    Throws<InvalidOperationException>(() => StorageSafety.Observe(first, history));
+});
+
 Console.WriteLine($"{passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
