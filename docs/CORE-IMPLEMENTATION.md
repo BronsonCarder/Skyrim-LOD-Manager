@@ -18,7 +18,7 @@ No external test framework packages are required. With the .NET 10 SDK:
 dotnet run --project tests/LODManager.Core.Tests/LODManager.Core.Tests.csproj --configuration Release
 ```
 
-Tests cover sequencing, retry classification and budgets, failure signatures, preservation of generation checkpoints, stale attempt receipts, restart behavior, concurrent lease acquisition, invalid transitions and corrupted checkpoint handling. CI is configured for Windows and Linux. Test results must be verified from the actual run; this document does not claim that CI has passed.
+Tests cover sequencing, retry classification and budgets, failure signatures, preservation of generation checkpoints, stale attempt receipts, restart behavior, concurrent lease acquisition, invalid transitions and corrupted checkpoint handling. Run tests locally in an available .NET SDK environment or via the maintainer's local build/test workflow. GitHub Actions is prohibited for this project; do not configure, trigger, or rerun hosted workflows. Test results must be verified from actual local execution. The tests have not yet been validated.
 
 ## Next increments
 
