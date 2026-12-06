@@ -597,5 +597,100 @@ Test("external space consumption after preflight changes safety decision", () =>
     Throws<InvalidOperationException>(() => StorageSafety.Observe(first, history));
 });
 
+// Native adapter tests do not launch a game or send native commands.
+Test("frontend identity distinguishes xLODGen from LODGen workers", () =>
+{
+    Check(NativeTools.Identify("xLODGenx64.exe") == ToolKind.Xlodgen);
+    Check(NativeTools.Identify("SSELODGen.exe") == ToolKind.Xlodgen);
+    Check(NativeTools.Identify("LODGenx64Win10.exe") == ToolKind.LodgenWorker);
+    Check(NativeTools.Identify("Texconvx64.exe") == ToolKind.TexconvWorker);
+    Check(NativeTools.Identify("TexGenx64.exe") == ToolKind.TexGen);
+    Check(NativeTools.Identify("DynDOLODx64.exe") == ToolKind.DynDOLOD);
+    Check(NativeTools.Identify("unknown.exe") is null);
+});
+Test("worker launch plans are rejected before filesystem access", () =>
+{
+    var worker = new ToolBinary(ToolKind.LodgenWorker, "missing.exe", "", "");
+    Throws<InvalidOperationException>(() => NativeTools.Plan(worker, "data", "output"));
+});
+Test("launch plans use argument list without shell interpretation", () =>
+{
+    var plan = new LaunchPlan(new(ToolKind.TexGen, "tool.exe", "3.0.0.211", "hash"),
+        "data", "output", "working", ImmutableArray.Create("-sse", "-o:path with spaces"));
+    var psi = NativeTools.StartInfo(plan);
+    Check(!psi.UseShellExecute && psi.ArgumentList.Count == 2);
+    Check(psi.ArgumentList[1] == "-o:path with spaces");
+});
+Test("new session log excludes previous session and incomplete line", () => WithStore(path =>
+{
+    File.WriteAllText(path, priorHeader + "\n" + complete + "\n");
+    var baseline = NativeSessionLogs.Capture(path);
+    File.AppendAllText(path, dynHeader + "\n" + complete);
+    var read = NativeSessionLogs.ReadNewSession(baseline, Generator.DynDOLOD, "3.0 Alpha-211")!;
+    Check(!read.Evidence.GenerationReported);
+    File.AppendAllText(path, "\n");
+    Check(NativeSessionLogs.ReadNewSession(baseline, Generator.DynDOLOD, "3.0 Alpha-211", read.Header)!.Evidence.GenerationReported);
+}));
+Test("log truncation and ambiguous appended sessions require reconciliation", () => WithStore(path =>
+{
+    File.WriteAllText(path, priorHeader + "\n");
+    var baseline = NativeSessionLogs.Capture(path);
+    File.WriteAllText(path, dynHeader + "\n");
+    Throws<InvalidDataException>(() => NativeSessionLogs.ReadNewSession(baseline, Generator.DynDOLOD, "3.0 Alpha-211"));
+    File.WriteAllText(path, priorHeader + "\n" + dynHeader + "\n" + priorHeader + "\n");
+    Throws<InvalidDataException>(() => NativeSessionLogs.ReadNewSession(baseline, Generator.DynDOLOD, "3.0 Alpha-211"));
+}));
+Test("new log can be bound only to expected generator and version", () => WithStore(path =>
+{
+    var baseline = NativeSessionLogs.Capture(path);
+    Check(NativeSessionLogs.ReadNewSession(baseline, Generator.TexGen, "3.0 Alpha-211") is null);
+    File.WriteAllText(path, texHeader + "\n");
+    Check(NativeSessionLogs.ReadNewSession(baseline, Generator.TexGen, "3.0 Alpha-211")!.Header == texHeader);
+    Throws<InvalidDataException>(() => NativeSessionLogs.ReadNewSession(baseline, Generator.TexGen, "3.0 Alpha-222"));
+    Throws<InvalidDataException>(() => NativeSessionLogs.ReadNewSession(baseline, Generator.DynDOLOD, "3.0 Alpha-211"));
+}));
+NativeWindow Window(int id, int parent, string cls, string title, bool enabled = true,
+    bool visible = true, int pid = 100) => new(id, parent, pid, cls, title, visible, enabled);
+NativeSnapshot Snapshot(params NativeWindow[] windows) => new(100, true, windows.ToImmutableArray());
+var mainWindow = Window(1, 0, "TfrmMain", "Stale active generation title");
+NativeAssessment Recognize(ToolKind kind, params NativeWindow[] windows) =>
+    NativeControlRecognition.Assess(kind, "3.0.0.211", Snapshot(windows));
+Test("TexGen options target is scoped to the exact container", () =>
+{
+    var a = Recognize(ToolKind.TexGen, mainWindow, Window(2, 0, "TfrmTexGen", "TexGen Options"),
+        Window(3, 2, "TPanel", ""), Window(4, 3, "TButton", "Start"), Window(5, 1, "TButton", "Start"));
+    Check(a.Modal == ModalState.Options && a.Candidate?.Action == NativeAction.StartTexGen && a.Candidate?.Handle == 4);
+});
+Test("DynDOLOD options identify OK but never a foreign button", () =>
+{
+    var options = Window(2, 0, "TfrmDynDOLODAdvanced", "DynDOLOD Advanced");
+    var ok = Window(3, 2, "TButton", "OK");
+    Check(Recognize(ToolKind.DynDOLOD, mainWindow, options, ok).Candidate?.Action == NativeAction.AcceptDynOptions);
+    Check(Recognize(ToolKind.DynDOLOD, mainWindow, options, ok with { Pid = 101 }).Candidate is null);
+    Check(Recognize(ToolKind.DynDOLOD, mainWindow, options, ok with { Enabled = false }).Candidate is null);
+    Check(Recognize(ToolKind.DynDOLOD, mainWindow, options, ok, ok with { Handle = 4 }).Candidate is null);
+});
+Test("save-only candidate excludes destructive ZIP action", () =>
+{
+    var a = Recognize(ToolKind.DynDOLOD, mainWindow, Window(2, 1, "#32770", "DynDOLOD"),
+        Window(3, 2, "Button", "Save and Exit"), Window(4, 2, "Button", "Save, Zip and Exit"),
+        Window(5, 2, "Button", "Exit DynDOLOD"), Window(6, 2, "Button", "Check log"));
+    Check(a.Modal == ModalState.Completion && a.Candidate?.Action == NativeAction.SaveDynAndExit && a.Candidate?.Handle == 3);
+});
+Test("fatal and unfamiliar dialogs never expose a dispatch candidate", () =>
+{
+    var dialog = Window(2, 1, "#32770", "DynDOLOD");
+    var fatal = Recognize(ToolKind.DynDOLOD, mainWindow, dialog, Window(3, 2, "Button", "Exit DynDOLOD"));
+    Check(fatal.Modal == ModalState.Fatal && fatal.Candidate is null);
+    Check(Recognize(ToolKind.DynDOLOD, mainWindow, dialog, Window(3, 2, "Button", "Continue")).Modal == ModalState.Unknown);
+});
+Test("unknown versions and incomplete native snapshots fail closed", () =>
+{
+    var snapshot = Snapshot(mainWindow);
+    Check(NativeControlRecognition.Assess(ToolKind.TexGen, "3.0.0.222", snapshot).Modal == ModalState.Unknown);
+    Check(NativeControlRecognition.Assess(ToolKind.Xlodgen, "4.1.5.0", snapshot).Modal == ModalState.Unknown);
+    Check(NativeControlRecognition.Assess(ToolKind.TexGen, "3.0.0.211", snapshot with { Complete = false }).Modal == ModalState.Unknown);
+});
+
 Console.WriteLine($"{passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
