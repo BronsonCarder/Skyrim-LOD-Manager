@@ -27,10 +27,11 @@ public static class StorageEstimation
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(compressionKey);
-        if (!Enum.IsDefined(stage) || planningMultiplier < 1m || planningMultiplier > 10m)
+        if (!Enum.IsDefined(stage)) throw new ArgumentOutOfRangeException(nameof(stage));
+        if (planningMultiplier < 1m || planningMultiplier > 10m)
             throw new ArgumentOutOfRangeException(nameof(planningMultiplier));
         var relevant = localHistory.Where(x => x.Stage == stage && x.ProfileKey == profileKey &&
-            x.Outcome is SampleOutcome.OutputOnly or SampleOutcome.ArchiveVerified &&
+            (x.Outcome is SampleOutcome.OutputOnly or SampleOutcome.ArchiveVerified) &&
             x.OutputBytes > 0).ToArray();
         // Sparse sample: upper observed value plus explicit provisional headroom.
         // Do not claim a calibrated prediction interval from a handful of runs.
@@ -68,7 +69,7 @@ public sealed record Allocation(string Id, string VolumeId, long Bytes, int Star
 public sealed record VolumeEstimate(string VolumeId, long PeakAdditionalBytes, long FinalAdditionalBytes);
 public static class StoragePlan
 {
-    // Time is a sequence of operation boundaries. Lifetimes are [Start, End).
+    // Time is a sequence of operation boundaries. Lifetimes use operation boundaries; at a shared boundary, count starts before ends conservatively.
     // int.MaxValue means retained through end of plan.
     public static ImmutableArray<VolumeEstimate> Evaluate(IEnumerable<Allocation> allocations)
     {
@@ -85,21 +86,28 @@ public static class StoragePlan
         foreach (var volume in items.GroupBy(x => x.VolumeId, StringComparer.OrdinalIgnoreCase)
             .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
         {
-            var events = new SortedDictionary<int, long>();
+            var events = new SortedDictionary<int, (long Starts, long Ends)>();
             foreach (var a in volume)
             {
-                if (!a.AlreadyAllocated) Add(a.Start, a.Bytes);
-                if (a.End != int.MaxValue) Add(a.End, -a.Bytes);
+                if (!a.AlreadyAllocated) Add(a.Start, a.Bytes, true);
+                if (a.End != int.MaxValue) Add(a.End, a.Bytes, false);
             }
             long current = 0, peak = 0;
-            foreach (long delta in events.Values)
+            foreach (var delta in events.Values)
             {
-                current = checked(current + delta);
+                // Conservative boundary: allocations may occur before reclamation.
+                current = checked(current + delta.Starts);
                 peak = Math.Max(peak, current);
+                current = checked(current - delta.Ends);
             }
             result.Add(new(volume.Key, peak, current));
 
-            void Add(int time, long delta) => events[time] = checked(events.GetValueOrDefault(time) + delta);
+            void Add(int time, long bytes, bool start)
+            {
+                var previous = events.GetValueOrDefault(time);
+                events[time] = start ? (checked(previous.Starts + bytes), previous.Ends)
+                    : (previous.Starts, checked(previous.Ends + bytes));
+            }
         }
         return result.ToImmutable();
     }
