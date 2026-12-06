@@ -52,6 +52,7 @@ public static class GeneratorDiagnostics
         Failure? fatal = null;
         var worlds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var groups = new Dictionary<(string, string), DiagnosticGroup>();
+        var pendingContainerErrors = new List<string>();
         foreach (string raw in lines)
         {
             string line = raw.Trim();
@@ -75,6 +76,20 @@ public static class GeneratorDiagnostics
             if (body is "User says \"Zip and Exit\"" or "User says \"Save, Zip and Exit\"")
                 zip = true;
 
+            if (body.StartsWith("Errors were found in: ", StringComparison.Ordinal) && pendingContainerErrors.Count > 0)
+            {
+                foreach (var error in pendingContainerErrors)
+                    Add("Malformed container", body["Errors were found in: ".Length..], DiagnosticSeverity.Error, error);
+                pendingContainerErrors.Clear();
+                continue;
+            }
+            if (body.StartsWith("Error: record CONT contains unexpected (or out of order) subrecord ", StringComparison.Ordinal))
+            {
+                pendingContainerErrors.Add(body);
+                continue;
+            }
+            FlushUnattributedContainers();
+
             var failure = ClassifyFatal(body);
             if (failure != null)
             {
@@ -95,19 +110,25 @@ public static class GeneratorDiagnostics
             if (f.Success) Add("Unresolved reference", f.Groups[1].Value.ToLowerInvariant() + ":" + f.Groups[2].Value.ToLowerInvariant(), severity.Value, body);
             else if (t.Success) Add("Texture dimensions", t.Groups[1].Value.ToLowerInvariant(), severity.Value, body);
             else if (m.Success) Add("Missing asset", m.Groups[1].Value.ToLowerInvariant(), severity.Value, body);
-            else if (detail.StartsWith("record CONT contains unexpected (or out of order) subrecord ", StringComparison.Ordinal))
-                Add("Malformed container subrecord", detail, severity.Value, body);
             else Add("Other", detail, severity.Value, body);
         }
+        FlushUnattributedContainers();
         return found ? new(expectedHeader, generator, generated, occlusion, worlds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToImmutableArray(),
             saving, zip, fatal, groups.Values.OrderByDescending(g => g.Severity).ThenBy(g => g.Category, StringComparer.Ordinal)
                 .ThenBy(g => g.Key, StringComparer.Ordinal).ToImmutableArray()) : null;
+
+        void FlushUnattributedContainers()
+        {
+            foreach (var error in pendingContainerErrors)
+                Add("Malformed container (unattributed)", error, DiagnosticSeverity.Error, error);
+            pendingContainerErrors.Clear();
+        }
 
         void Add(string category, string key, DiagnosticSeverity severity, string example)
         {
             if (groups.TryGetValue((category, key), out var existing))
                 groups[(category, key)] = existing with { Count = checked(existing.Count + 1),
-                    Severity = severity > existing.Severity ? severity : existing.Severity };
+                    Severity = (int)severity > (int)existing.Severity ? severity : existing.Severity };
             else groups.Add((category, key), new(category, key, severity, 1, example));
         }
     }
@@ -128,13 +149,13 @@ public static class GeneratorDiagnostics
     // This is observation arbitration, not a success receipt. No title/progress text
     // is accepted as evidence. The caller must independently verify outputs and save.
     public static StateDecision Decide(Guid expectedAttempt, Generator expectedGenerator,
-        GeneratorObservation observation, bool requireOcclusion, IEnumerable<string> requiredWorldspaces)
+        GeneratorObservation observation, string expectedSessionHeader, bool requireOcclusion, IEnumerable<string> requiredWorldspaces)
     {
         if (expectedAttempt == Guid.Empty || observation.AttemptId != expectedAttempt || !observation.OwnedProcessVerified)
             return new(ObservedState.Unconfirmed, "Observation is not bound to the owned attempt.");
         var log = observation.Log;
-        if (log != null && log.Generator != expectedGenerator)
-            return new(ObservedState.Unconfirmed, "Log generator does not match the expected tool.");
+        if (log != null && (log.Generator != expectedGenerator || log.SessionHeader != expectedSessionHeader))
+            return new(ObservedState.Unconfirmed, "Log identity does not match the expected session.");
         if (observation.Modal == ModalState.Fatal)
         {
             var detail = observation.ModalDetail ?? "Unrecognized fatal dialog.";
