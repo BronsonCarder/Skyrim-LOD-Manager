@@ -22,12 +22,12 @@ void Test(string name, Action action)
     catch (Exception ex) { failed++; Console.Error.WriteLine("FAIL " + name + ": " + ex); }
 }
 Job StartNext(Job j) => j.Start(j.Next!.Key);
-Job Complete(Job j) => j.Complete(j.Next!.Key, j.Next.Attempts[^1].Id, "verified fixture receipt");
-Job Fail(Job j, Failure f) => j.Fail(j.Next!.Key, j.Next.Attempts[^1].Id, f);
+Job Complete(Job j) => j.Complete(j.Next!.Key, j.Next!.Attempts[^1].Id, "verified fixture receipt");
+Job Fail(Job j, Failure f) => j.Fail(j.Next!.Key, j.Next!.Attempts[^1].Id, f);
 Job Until(Job j, string stage, Operation operation)
 {
     var key = new StepKey(stage, operation);
-    while (j.Next is not null && j.Next.Key != key) j = Complete(StartNext(j));
+    while (j.Next is not null && j.Next!.Key != key) j = Complete(StartNext(j));
     Check(j.Next?.Key == key);
     return j;
 }
@@ -64,7 +64,7 @@ Test("packaging failure preserves prior stages and generated files checkpoint", 
     j = Fail(StartNext(j), new(FailureKind.Unknown, "archive:unknown", "Archive failed."));
     Check(j.Next!.Key.Operation == Operation.Package);
     Check(j.Steps.Take(before.Length).SequenceEqual(before));
-    j = j.RetryManually(j.Next.Key, checks, true);
+    j = j.RetryManually(j.Next!.Key, checks, true);
     j = Complete(j);
     Check(j.Next!.Key.Operation == Operation.VerifyArchive);
     Check(j.Steps.Take(before.Length).SequenceEqual(before));
@@ -73,7 +73,7 @@ Test("only one running attempt; stale receipts rejected", () =>
 {
     var j = StartNext(New());
     var key = j.Next!.Key;
-    var old = j.Next.Attempts[^1].Id;
+    var old = j.Next!.Attempts[^1].Id;
     Throws<InvalidOperationException>(() => j.Start(key));
     j = Fail(j, transient);
     j = j.RetryAutomatically(key, checks);
@@ -151,7 +151,7 @@ Test("restart retains running attempt and retry budget", () => WithStore(path =>
     using var reopened = JobStore.Open(path);
     Check(reopened.Current.AutomaticRetries == 1);
     Check(reopened.Current.Next!.Status == Status.Running);
-    Check(reopened.Current.Next.Attempts[^1].Id == id);
+    Check(reopened.Current.Next!.Attempts[^1].Id == id);
     Throws<InvalidOperationException>(() => reopened.Apply(StartNext));
     // External reconciliation established this uncertain attempt failed.
     reopened.Apply(j => Fail(j, transient with { Kind = FailureKind.Unknown }));
@@ -201,7 +201,7 @@ Test("invalid schema and empty receipt rejected", () =>
     var j = New() with { Schema = 99 };
     Throws<InvalidDataException>(j.Validate);
     j = StartNext(New());
-    Throws<ArgumentException>(() => j.Complete(j.Next!.Key, j.Next.Attempts[^1].Id, " "));
+    Throws<ArgumentException>(() => j.Complete(j.Next!.Key, j.Next!.Attempts[^1].Id, " "));
 });
 Console.WriteLine($"{passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
