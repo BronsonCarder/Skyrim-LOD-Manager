@@ -55,14 +55,14 @@ xLODGen and TexGen combined: 7,302,382,251 uncompressed bytes, 2,857,203,166 arc
 
 ### Follow-up: successful-looking manual packaging after reclaiming disk space
 
-The maintainer subsequently reported a dynamically grown Windows pagefile of roughly 90 GB and a restart that restored free space to over 100 GB. The next DynDOLOD run used the save-only/manual packaging workflow and was reported to appear to work properly. These are user observations; no contemporaneous disk trace, full integrity-test result or deployment log was supplied.
+The maintainer subsequently reported a dynamically grown Windows pagefile of roughly 90 GB and a restart that restored free space to over 100 GB. The next DynDOLOD run used the save-only/manual packaging workflow and was reported to appear to work properly. The maintainer subsequently confirmed that WinRAR's archive test completed with no errors. Archive integrity therefore passed according to the reported test; no contemporaneous disk trace, independent comparison against a source-file manifest, or deployment log was supplied.
 
 | Patch | Uncompressed bytes | Compressed bytes | Reduction |
 | --- | ---: | ---: | ---: |
 | DynDOLOD + occlusion (new run) | 12,367,491,348 | 8,290,329,144 | 33.0% |
 | Combined pipeline (including earlier xLODGen and TexGen samples) | 19,669,873,599 | 11,147,532,310 | 43.3% |
 
-The measured output supersedes the earlier rough historical estimates for this sample. Treat it as a provisional normal-output benchmark pending explicit integrity/deployment confirmation. The corrupt archive was about 40.7% of the new archive's size, but different compression methods/settings prevent interpreting that as a fraction of generated assets recovered.
+The measured output supersedes the earlier rough historical estimates for this sample. Use it as an integrity-tested archive-size benchmark. Source-manifest completeness and Vortex installation/deployment are separate checks and remain unconfirmed in this record. The corrupt archive was about 40.7% of the new archive's size, but different compression methods/settings prevent interpreting that as a fraction of generated assets recovered.
 
 Holding the new uncompressed and compressed DynDOLOD outputs simultaneously requires 20.66 GB of logical file storage, before temporary overhead. The earlier post-failure 18 GB free reading does not establish available space at failure, but storage pressure is a strong hypothesis. Neither the restart nor the new packaging method isolates the original cause. Actual peak working space remains unmeasured. Check per-volume free space continuously; external processes and dynamic pagefile growth can consume space after preflight. Do not change system paging settings automatically.
 
