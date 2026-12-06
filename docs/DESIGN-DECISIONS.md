@@ -22,6 +22,14 @@ The goal is to make software that people want to use, not software they are forc
 
 Design review question: **Are we making the user's preferred workflow easier, or making our preferred workflow unavoidable?**
 
+### Human-centered presentation
+
+> Accommodate human psychology; never weaponize it against the user.
+
+> Earn dependency through convenience. Earn trust through predictable behavior.
+
+Present information at the level necessary for the user's decision; keep complexity available rather than compulsory. Respect attention, avoid unnecessary prompts and warnings, and set reasonable expectations. Conservative storage estimates protect against the asymmetric cost of running out of space, rather than artificially manufacturing favorable surprises. Defaults, notifications and optional reporting must serve the user's interests. No dark patterns, hidden telemetry or forced participation.
+
 The project's original motivation was the inconvenience of updating DynDOLOD and preserving settings. Its broader value is saving human time, not necessarily accelerating the underlying generators. Unattended operation, fewer manual transitions, reproducible configurations, and reliable recovery are central to that value.
 
 ## 2. Product scope
@@ -96,6 +104,21 @@ Prefer documented native CLI and preset support. Where a tool lacks a usable una
 - Stop or request user attention for unexpected prompts, ambiguous control targets, or unsupported versions. Never silently approve destructive actions.
 - Keep generator-specific completion and error interpretation in adapters/domain subsystems.
 
+### Job state, retries and recovery
+
+Persist the independent lifecycle of preflight, generation, save, output validation, packaging, archive verification, installation, deployment and cleanup, where applicable. A generator's success dialog establishes reported generation success, not successful saving, packaging, deployment or overall job success. Reconcile persisted checkpoints against actual artifacts, input identity and dependencies before resuming.
+
+- Fatal dialogs and errors take precedence over progress and completion indications; unknown dialogs pause for review. Main-window titles and active workers may be misleading even in terminal states.
+- Every failed operation must have visible, persistent, actionable notification. Logs explain failures rather than serving as the sole announcement. Distinguish nonfatal source diagnostics, stage success, downstream failure and full job success.
+- Preserve validated upstream work after downstream failures; retry only the failed operation unless changed inputs or invalid artifacts require regeneration.
+- Verify owned worker exit, prerequisites, available space and output ownership before retrying; preserve diagnostics and reconcile incomplete files.
+
+Retry budgets belong to the persisted logical job rather than an executable launch or PID. Proposed defaults: one automatic retry per stage/operation, two across a pipeline; allow configuration including disabling retries. Process or application restart does not reset counters. A deliberate user-confirmed resolution can authorize a new attempt or reset.
+
+Recognized transient failures may qualify for automatic retry after checks. Known deterministic failures, confirmed insufficient space and unknown errors require intervention. Normalize signatures across changing temporary filenames and processes; repeated equivalent fatal errors or shared environmental failures halt automatic retries even if a numeric budget remains. Do not assume every path-not-found error is transient. These limits are proposed defaults, not yet implemented.
+
+Group diagnostics by underlying problem, affected plugin/record, asset path and error class; retain counts, representative details and access to full local logs. Prioritize genuine fatal errors and actionable gameplay/asset issues over repeated low-impact warnings. Do not edit plugins or batch-resize assets automatically to silence messages. Provide upstream help links where known and acknowledge uncertain diagnoses.
+
 ### Current feasibility evidence (as of this record)
 
 - Discovery and small ZIP creation/replacement validated on a Windows Skyrim SE/AE installation with DynDOLOD/TexGen in a shared root and xLODGen nested beneath it.
@@ -106,6 +129,8 @@ Prefer documented native CLI and preset support. Where a tool lacks a usable una
 - Actual generation initiation, completion handling, safe replacement/recovery and full end-to-end execution remain feasibility gates.
 
 Prefer automated tests where possible. Manual tests should answer a specific question, state the procedure and expected observations, and avoid rerunning expensive generation unnecessarily. Use the user's normal patching cycle to gather live evidence when practical.
+
+**Subsequent evidence:** See [Feasibility findings — 2026-12-05](FEASIBILITY-FINDINGS-2026-12-05.md) for observed fatal-error and successful-completion dialogs, worker detection, a successful generation followed by corrupt native packaging and loss of output, diagnostic grouping, initial size measurements and remaining validation gates. Automated generation/save invocation and live Vortex deployment remain unvalidated.
 
 ## 6. Output management and storage
 
@@ -118,6 +143,22 @@ Generated LOD may occupy tens of gigabytes. The manager must not create unnecess
 - Investigate supported direct-folder installation to avoid unnecessary archive creation for local use. Maintain conventional distributable archives when requested by curators.
 - Clean only manager-owned temporary artifacts after verified success. Preserve useful logs, compact manifests, settings and fingerprints. No deletion of unrelated user files.
 - Handle cancellation, crashes, partial outputs, insufficient space, failed installation/deployment, and restart/recovery explicitly.
+
+### Transactional output and archive handling
+
+Use DynDOLOD's Save and Exit instead of its destructive native ZIP option. Independently validate the saved outputs, build a game-relative manifest, package, verify, install and deploy. Only clean up redundant sources after verified success. Keep the validated generated output if compression or installation fails; repackage or reinstall without regenerating. Use recoverable deletion for valuable user data where practical; distinguish it from manager-owned disposable temporary data. Account for actual free-space reclamation when using the Recycle Bin.
+
+Verify archive integrity (read/decompress every entry), completeness (compare against the intended manifest), and plausibility (compare file counts and sizes with comparable settings and successful history). A valid ZIP does not establish complete output; an anomalous size warrants investigation rather than automatic rejection. Use safe temporary archive paths and commit finalized archives only after verification. Test realistic large ZIP/ZIP64 archives, high file counts, incomplete writes, corruption, interrupted compression, disk exhaustion, installation failure and restart recovery. Evaluate compression ratio, speed, extraction cost and memory use; maximum compression need not be the default for local installs.
+
+### Storage estimation and statistics
+
+Provide a simple pre-generation numerical summary, without a speculative usage chart. Distinguish peak additional working space, final installed patch size and compressed distribution size. Show conservative rounded single estimates such as "~33 GB", rather than ranges; maintain uncertainty internally and explicitly describe estimates as approximate. Use an upper prediction quantile when sufficient calibration data exists (95th percentile discussed as a candidate, not a guarantee). Avoid arbitrary inflation and misleading precision.
+
+Use development benchmarks to seed the model, then improve it using comparable local generation history and optionally contributed community reports. Account for settings, worldspaces, relevant input counts, texture resolution, grass/tree LOD, tool versions, compression method, retained archives, deployment methods and simultaneous copies. Measure physical allocation where practical, avoiding double-counting hardlinks. Exclude corrupt or incomplete output from successful-size training; keep failure data separately. Report unknown values honestly when data is inadequate.
+
+Check actual available space per affected volume at preflight, immediately before each operation (especially packaging), and during execution. Include temporary working space, old and new outputs, archive staging, install/extraction space and filesystem reserves. When an uncertain estimate exceeds free space, explain the risk and offer choices (e.g. alternate output volume); do not arbitrarily prohibit an otherwise viable job. Confirmed insufficient space and unsafe exhaustion risk require intervention. A current free-space reading does not establish how much space was available during an earlier failed operation.
+
+Keep lightweight local statistics with user control and deletion options: settings, generator version, relevant input counts, output bytes, archive bytes, observed peak disk consumption, duration, estimates vs actuals and outcome. Optional community reporting should require deliberate user review and submission; export a sanitized JSON report or open a prefilled GitHub issue as a proposed low-infrastructure approach. GitHub submission may require a GitHub account; no separate application account, background telemetry, mandatory reporting or nagging. Exclude personal paths, usernames, hardware/machine IDs, full modlists and saves from statistical exports. Ship improved baseline models with ordinary releases, preserving offline usability.
 
 ### Output capture strategies
 
