@@ -230,13 +230,14 @@ Test("fatal dialog overrides active worker and generation markers", () =>
 {
     var d = Decide(Obs(Dyn(complete), ModalState.Fatal, true) with { ModalDetail = "Texconv error 80070003." });
     Check(d.State == ObservedState.Failed && d.Failure?.Signature == "texconv:80070003");
-    Check(d.Failure?.Kind == FailureKind.Unknown);
+    Check(d.Failure?.Kind == FailureKind.Unknown && d.FailedOperation == Operation.Generate);
 });
 Test("post-generation archive failure retains reported completion but fails observation", () =>
 {
     var e = Dyn(complete, occlusion, tamriel, "[1:43:37] User says \"Save, Zip and Exit\"", archiveError);
     Check(e.GenerationReported && e.OcclusionReported && e.NativeArchiveRequested && e.SaveRequested);
-    Check(Decide(Obs(e, ModalState.Completion), true, "Tamriel").State == ObservedState.Failed);
+    var decision = Decide(Obs(e, ModalState.Completion), true, "Tamriel");
+    Check(decision.State == ObservedState.Failed && decision.FailedOperation == Operation.Package);
     Check(e.Fatal?.Signature == "archive:unspecified" && e.Fatal?.Kind == FailureKind.Unknown);
 });
 Test("completion requires owned session, exact attempt, and matching log", () =>
