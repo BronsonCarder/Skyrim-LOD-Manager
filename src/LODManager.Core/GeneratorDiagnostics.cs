@@ -21,7 +21,8 @@ public sealed record LogEvidence(string SessionHeader, Generator Generator, bool
 public sealed record GeneratorObservation(Guid AttemptId, bool OwnedProcessVerified,
     bool FrontendAlive, bool WorkersAlive, ModalState Modal, string? ModalDetail,
     LogEvidence? Log);
-public sealed record StateDecision(ObservedState State, string Reason, Failure? Failure = null);
+public sealed record StateDecision(ObservedState State, string Reason, Failure? Failure = null,
+    Operation? FailedOperation = null);
 
 public static class GeneratorDiagnostics
 {
@@ -71,7 +72,7 @@ public static class GeneratorDiagnostics
                 occlusion = true;
             var w = World.Match(body);
             if (generator == Generator.DynDOLOD && w.Success) worlds.Add(w.Groups[1].Value);
-            if (body is "User says \"Save and Exit\"" or "User says \"Save, Zip and Exit\"")
+            if (body is "User says \"Save and Exit\"" or "User says \"Save, Zip and Exit\"" or "User says \"Check log\"")
                 saving = true;
             if (body is "User says \"Zip and Exit\"" or "User says \"Save, Zip and Exit\"")
                 zip = true;
@@ -146,6 +147,10 @@ public static class GeneratorDiagnostics
         return null;
     }
 
+    private static Operation? FailureOperation(Failure failure) =>
+        failure.Signature == "archive:unspecified" ? Operation.Package :
+        failure.Signature.StartsWith("texconv:", StringComparison.Ordinal) ? Operation.Generate : null;
+
     // This is observation arbitration, not a success receipt. No title/progress text
     // is accepted as evidence. The caller must independently verify outputs and save.
     public static StateDecision Decide(Guid expectedAttempt, Generator expectedGenerator,
@@ -158,12 +163,12 @@ public static class GeneratorDiagnostics
             return new(ObservedState.Unconfirmed, "Log identity does not match the expected session.");
         if (observation.Modal == ModalState.Fatal)
         {
-            var detail = observation.ModalDetail ?? "Unrecognized fatal dialog.";
-            return new(ObservedState.Failed, "Fatal dialog requires attention.",
-                ClassifyFatal(detail) ?? log?.Fatal ?? new(FailureKind.Unknown, "dialog:unrecognized-fatal", detail));
+            var detail = string.IsNullOrWhiteSpace(observation.ModalDetail) ? "Unrecognized fatal dialog." : observation.ModalDetail;
+            var observedFailure = ClassifyFatal(detail) ?? log?.Fatal ?? new(FailureKind.Unknown, "dialog:unrecognized-fatal", detail);
+            return new(ObservedState.Failed, "Fatal dialog requires attention.", observedFailure, FailureOperation(observedFailure));
         }
         if (log?.Fatal is Failure failure)
-            return new(ObservedState.Failed, "Fatal log evidence overrides other progress.", failure);
+            return new(ObservedState.Failed, "Fatal log evidence overrides other progress.", failure, FailureOperation(failure));
         if (observation.Modal == ModalState.Unknown)
             return new(ObservedState.Attention, "Unrecognized modal; do not dispatch commands.");
         if (!observation.FrontendAlive)
