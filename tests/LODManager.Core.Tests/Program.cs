@@ -692,5 +692,34 @@ Test("unknown versions and incomplete native snapshots fail closed", () =>
     Check(NativeControlRecognition.Assess(ToolKind.TexGen, "3.0.0.211", snapshot with { Complete = false }).Modal == ModalState.Unknown);
 });
 
+Test("adapter requires bound session and verified worker absence for save-only candidate", () =>
+{
+    var s = Snapshot(mainWindow, Window(2, 1, "#32770", "DynDOLOD"),
+        Window(3, 2, "Button", "Save and Exit"), Window(4, 2, "Button", "Save, Zip and Exit"),
+        Window(5, 2, "Button", "Exit DynDOLOD"), Window(6, 2, "Button", "Check log"));
+    var lines = ImmutableArray.Create(dynHeader, complete, occlusion, tamriel);
+    var read = new SessionRead(dynHeader, lines, Dyn(complete, occlusion, tamriel));
+    AdapterObservation Evaluate(string? bound, WorkerEvidence workers, bool owned = true) =>
+        NativeAdapterMonitor.Evaluate(attempt, ToolKind.DynDOLOD, "3.0.0.211", owned, true, s,
+            read, bound, workers, true, new[] { "Tamriel" });
+    Check(Evaluate(dynHeader, WorkerEvidence.VerifiedAbsent).Candidate?.Action == NativeAction.SaveDynAndExit);
+    Check(Evaluate(null, WorkerEvidence.VerifiedAbsent).Candidate is null);
+    Check(Evaluate(dynHeader, WorkerEvidence.Unknown).Candidate is null);
+    Check(Evaluate(dynHeader, WorkerEvidence.Present).Candidate is null);
+    Check(Evaluate(dynHeader, WorkerEvidence.VerifiedAbsent, false).Candidate is null);
+});
+Test("adapter never offers a control after fatal log or unrecognized top-level window", () =>
+{
+    var options = Snapshot(mainWindow, Window(2, 0, "TfrmDynDOLODAdvanced", "DynDOLOD Advanced"),
+        Window(3, 2, "TButton", "OK"));
+    var lines = ImmutableArray.Create(dynHeader, archiveError);
+    var read = new SessionRead(dynHeader, lines, Dyn(archiveError));
+    var result = NativeAdapterMonitor.Evaluate(attempt, ToolKind.DynDOLOD, "3.0.0.211", true, true,
+        options, read, dynHeader, WorkerEvidence.VerifiedAbsent, false, Array.Empty<string>());
+    Check(result.Decision.State == ObservedState.Failed && result.Candidate is null);
+    var unfamiliar = options with { Windows = options.Windows.Add(Window(4, 0, "TUnknownPrompt", "Question")) };
+    Check(NativeControlRecognition.Assess(ToolKind.DynDOLOD, "3.0.0.211", unfamiliar).Modal == ModalState.Unknown);
+});
+
 Console.WriteLine($"{passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
