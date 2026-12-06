@@ -34,6 +34,8 @@ public static class NativeControlRecognition
         if (main.Length != 1) return Unknown("Main window missing or ambiguous.");
         var dialogs = visible.Where(w => w.ClassName == "#32770").ToArray();
         var options = visible.Where(w => w.ClassName is "TfrmTexGen" or "TfrmDynDOLODAdvanced").ToArray();
+        if (visible.Any(w => w.Parent == 0 && w.ClassName is not ("TfrmMain" or "TfrmTexGen" or "TfrmDynDOLODAdvanced" or "#32770")))
+            return Unknown("Unrecognized visible top-level window.");
 
         // Completion/fatal dialogs take precedence over stale options and main titles.
         if (dialogs.Length > 0)
