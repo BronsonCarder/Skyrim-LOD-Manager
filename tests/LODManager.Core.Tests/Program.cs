@@ -428,7 +428,7 @@ Test("archive with correct content but corrupt central-directory CRC is rejected
     File.WriteAllBytes(archive, bytes);
     Throws<InvalidDataException>(() => OutputArchives.Verify(archive, manifest));
 }));
-Test("archive with same-length changed data is rejected even when ZIP metadata agrees with itself", () => WithOutput((source, archive) =>
+Test("SHA-256 rejects changed payload even with matching manifest length and forged CRC", () => WithOutput((source, archive) =>
 {
     var manifest = OutputArchives.Capture(source);
     OutputArchives.Package(source, manifest, archive, CompressionLevel.NoCompression);
@@ -438,7 +438,28 @@ Test("archive with same-length changed data is rejected even when ZIP metadata a
         using var stream = zip.CreateEntry("DynDOLOD.esp").Open();
         stream.Write(System.Text.Encoding.UTF8.GetBytes("987654321"));
     }
-    Throws<InvalidDataException>(() => OutputArchives.Verify(archive, manifest));
+    // Forge the central-directory CRC to agree with the original manifest.
+    // SHA-256 must still reject the changed payload, not merely the metadata.
+    byte[] bytes = File.ReadAllBytes(archive);
+    byte[] name = System.Text.Encoding.ASCII.GetBytes("DynDOLOD.esp");
+    int entry = -1;
+    for (int i = 0; i <= bytes.Length - 46 - name.Length; i++)
+        if (bytes[i] == 0x50 && bytes[i+1] == 0x4b && bytes[i+2] == 1 && bytes[i+3] == 2 &&
+            bytes.AsSpan(i + 46, name.Length).SequenceEqual(name))
+        { entry = i; break; }
+    Check(entry >= 0);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(entry + 16, 4),
+        manifest.Files.Single(f => f.Path == "DynDOLOD.esp").Crc32);
+    File.WriteAllBytes(archive, bytes);
+    try
+    {
+        OutputArchives.Verify(archive, manifest);
+        throw new Exception("Expected content hash failure.");
+    }
+    catch (InvalidDataException ex)
+    {
+        Check(ex.Message.Contains("content hash", StringComparison.Ordinal));
+    }
 }));
 Test("reject unsafe paths and file-directory conflicts before archive creation", () => WithOutput((source, archive) =>
 {
