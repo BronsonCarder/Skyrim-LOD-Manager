@@ -224,6 +224,8 @@ Potential features:
 
 ## 9. Repository and maintenance
 
+**Build and testing policy:** No GitHub Actions or other paid hosted CI without explicit maintainer authorization. Do not add workflow files, trigger, or rerun GitHub Actions. Use local builds and automated regression harnesses; if local execution is unavailable, report validation as pending rather than starting hosted CI. Preserve this rule across development sessions.
+
 - Public GitHub repository; MIT license for project-owned work. Respect third-party licenses; do not publish third-party binaries or generated game assets here.
 - Preserve prototypes and sanitized feasibility evidence; no raw logs containing personal paths, machine identifiers or private modlist information without deliberate review.
 - Document version-specific compatibility, supported features, known limitations and test evidence. Clearly distinguish experimental behavior from validated behavior.
