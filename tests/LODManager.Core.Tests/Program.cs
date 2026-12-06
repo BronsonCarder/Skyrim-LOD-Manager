@@ -203,5 +203,102 @@ Test("invalid schema and empty receipt rejected", () =>
     j = StartNext(New());
     Throws<ArgumentException>(() => j.Complete(j.Next!.Key, j.Next!.Attempts[^1].Id, " "));
 });
+// Sanitized Alpha-211 fixtures derived from actual session markers, not raw personal logs.
+const string dynHeader = "DynDOLOD 3.0 Alpha-211 x64 - Skyrim Special Edition (SSE) (00000000) starting session 2026-12-05 16:17:51";
+const string priorHeader = "DynDOLOD 3.0 Alpha-211 x64 - Skyrim Special Edition (SSE) (00000000) starting session 2026-12-05 15:19:58";
+const string texHeader = "TexGen 3.0 Alpha-211 x64 - Skyrim Special Edition (SSE) (00000000) starting session 2026-12-05 12:53:18";
+const string complete = "[1:38:36] DynDOLOD plugins generated successfully";
+const string occlusion = "[1:38:36] Occlusion.esp completed successfully";
+const string tamriel = "[1:38:36] LODGenx64Win10.exe generated object LOD for Tamriel successfully";
+const string archiveError = "[1:44:20] <Error: Unspecified error while processing Archive>";
+var attempt = Guid.NewGuid();
+LogEvidence Dyn(params string[] lines) => GeneratorDiagnostics.ReadSession(new[] { dynHeader }.Concat(lines), dynHeader)!;
+GeneratorObservation Obs(LogEvidence? log, ModalState modal = ModalState.None, bool workers = false) =>
+    new(attempt, true, true, workers, modal, null, log);
+StateDecision Decide(GeneratorObservation obs, bool requireOcclusion = false, params string[] worlds) =>
+    GeneratorDiagnostics.Decide(attempt, Generator.DynDOLOD, obs, dynHeader, requireOcclusion, worlds);
+
+Test("diagnostics isolate appended sessions", () =>
+{
+    var e = GeneratorDiagnostics.ReadSession(new[] { priorHeader, complete, "[17:14] Error: Texconv error 80070003 temp.dds", dynHeader }, dynHeader)!;
+    Check(!e.GenerationReported && e.Fatal is null);
+    Check(GeneratorDiagnostics.ReadSession(new[] { dynHeader, complete, priorHeader }, dynHeader) is null);
+    Check(GeneratorDiagnostics.ReadSession(new[] { dynHeader, dynHeader }, dynHeader) is null);
+    Check(GeneratorDiagnostics.ReadSession(new[] { priorHeader, complete }, dynHeader) is null);
+});
+Test("fatal dialog overrides active worker and generation markers", () =>
+{
+    var d = Decide(Obs(Dyn(complete), ModalState.Fatal, true) with { ModalDetail = "Texconv error 80070003." });
+    Check(d.State == ObservedState.Failed && d.Failure?.Signature == "texconv:80070003");
+    Check(d.Failure?.Kind == FailureKind.Unknown);
+});
+Test("post-generation archive failure retains reported completion but fails observation", () =>
+{
+    var e = Dyn(complete, occlusion, tamriel, "[1:43:37] User says \"Save, Zip and Exit\"", archiveError);
+    Check(e.GenerationReported && e.OcclusionReported && e.NativeArchiveRequested && e.SaveRequested);
+    Check(Decide(Obs(e, ModalState.Completion), true, "Tamriel").State == ObservedState.Failed);
+    Check(e.Fatal?.Signature == "archive:unspecified" && e.Fatal?.Kind == FailureKind.Unknown);
+});
+Test("completion requires owned session, exact attempt, and matching log", () =>
+{
+    var o = Obs(Dyn(complete, occlusion, tamriel), ModalState.Completion);
+    Check(Decide(o, true, "Tamriel").State == ObservedState.ReadyToSave);
+    Check(Decide(o with { AttemptId = Guid.NewGuid() }).State == ObservedState.Unconfirmed);
+    Check(Decide(o with { OwnedProcessVerified = false }).State == ObservedState.Unconfirmed);
+    Check(Decide(o with { Log = o.Log! with { SessionHeader = priorHeader } }).State == ObservedState.Unconfirmed);
+    Check(Decide(o with { WorkersAlive = true }).State == ObservedState.Attention);
+    Check(Decide(o with { Log = null }).State == ObservedState.Attention);
+    Check(Decide(o, true, "Blackreach").State == ObservedState.Attention);
+    Check(Decide(o with { Log = Dyn(complete) }, true).State == ObservedState.Attention);
+});
+Test("unknown modal and exited process require reconciliation", () =>
+{
+    Check(Decide(Obs(Dyn(complete), ModalState.Unknown)).State == ObservedState.Attention);
+    Check(Decide(Obs(Dyn(complete)) with { FrontendAlive = false }).State == ObservedState.Attention);
+    Check(Decide(Obs(Dyn(complete))).State == ObservedState.Attention);
+    Check(Decide(Obs(Dyn(complete, "[1:43:37] User says \"Save and Exit\""), ModalState.Completion)).State == ObservedState.Attention);
+});
+Test("ordinary errors do not constitute terminal failure", () =>
+{
+    var e = Dyn("[05:07] <Error: File not found scripts\\example.pex Example.esp>",
+        "[06:00] <Error: Texture resolution 160x512 not a power of 2 Texture textures\\example.dds Used by meshes\\example.nif>");
+    Check(e.Fatal is null && e.Diagnostics.Length == 2);
+    Check(Decide(Obs(e)).State == ObservedState.Active);
+    Check(Decide(Obs(e, ModalState.Options)).State == ObservedState.AwaitingStart);
+});
+Test("group repeated references by affected record and retain occurrence counts", () =>
+{
+    var e = Dyn("[04:23] <Error: Unresolved FormID [01000001] Error in Example.esp Shield [REFR:01000003]>",
+        "[04:23] <Error: Unresolved FormID [01000002] Error in Example.esp Shield [REFR:01000003]>",
+        "[04:23] <Error: Unresolved FormID [01000002] Error in Example.esp Other [REFR:01000004]>");
+    Check(e.Diagnostics.Length == 2 && e.Diagnostics.Sum(g => g.Count) == 3);
+    Check(e.Diagnostics.Single(g => g.Key == "example.esp:01000003").Count == 2);
+});
+Test("mixed warning and error for same texture retain maximum severity", () =>
+{
+    var e = Dyn("[06:01] <Warning: Texture resolution 160x512 not a power of 2 Texture textures\\example.dds Used by meshes\\a.nif>",
+        "[06:02] <Error: Texture resolution 160x512 not a power of 2 Texture Textures\\Example.dds Used by meshes\\b.nif>");
+    Check(e.Diagnostics.Length == 1 && e.Diagnostics[0].Count == 2 && e.Diagnostics[0].Severity == DiagnosticSeverity.Error);
+});
+Test("malformed containers group by record, not subrecord", () =>
+{
+    var e = Dyn("[01:39] Error: record CONT contains unexpected (or out of order) subrecord COCT",
+        "[01:39] Error: record CONT contains unexpected (or out of order) subrecord CNTO",
+        "[01:39] Errors were found in: VendorChestA [CONT:01000001]",
+        "[02:49] Error: record CONT contains unexpected (or out of order) subrecord CNTO",
+        "[02:49] Errors were found in: VendorChestB [CONT:01000002]",
+        "[03:00] Error: record CONT contains unexpected (or out of order) subrecord CNTO");
+    Check(e.Diagnostics.Length == 3 && e.Diagnostics.Sum(g => g.Count) == 4);
+    Check(e.Diagnostics.Single(g => g.Key.StartsWith("VendorChestA")).Count == 2);
+    Check(e.Diagnostics.Any(g => g.Category == "Malformed container (unattributed)"));
+});
+Test("TexGen completion allows exit only and cannot satisfy DynDOLOD", () =>
+{
+    var e = GeneratorDiagnostics.ReadSession(new[] { texHeader, "[10:05] TexGen completed successfully" }, texHeader)!;
+    var o = Obs(e, ModalState.Completion);
+    Check(GeneratorDiagnostics.Decide(attempt, Generator.TexGen, o, texHeader, false, Array.Empty<string>()).State == ObservedState.AwaitingExit);
+    Check(Decide(o).State == ObservedState.Unconfirmed);
+});
+
 Console.WriteLine($"{passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
