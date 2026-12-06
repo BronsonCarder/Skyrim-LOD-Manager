@@ -53,6 +53,19 @@ User-reported bytes from the same patching cycle. Decimal GB used for display. E
 
 xLODGen and TexGen combined: 7,302,382,251 uncompressed bytes, 2,857,203,166 archived bytes. Prior DynDOLOD compressed size roughly 12 GB, uncompressed roughly 25 GB by recollection only. Native/external packaging methods may differ; compression ratio is method-specific. No measured peak working storage, final installed physical disk allocation, or archive timing benchmark for successful DynDOLOD packaging yet. The 31-second failed compression is not a successful throughput sample. The observed generation duration is useful as a generation-only timing sample. Record failed attempts separately; incomplete consumption may be a lower bound, not a complete peak.
 
+### Follow-up: successful-looking manual packaging after reclaiming disk space
+
+The maintainer subsequently reported a dynamically grown Windows pagefile of roughly 90 GB and a restart that restored free space to over 100 GB. The next DynDOLOD run used the save-only/manual packaging workflow and was reported to appear to work properly. These are user observations; no contemporaneous disk trace, full integrity-test result or deployment log was supplied.
+
+| Patch | Uncompressed bytes | Compressed bytes | Reduction |
+| --- | ---: | ---: | ---: |
+| DynDOLOD + occlusion (new run) | 12,367,491,348 | 8,290,329,144 | 33.0% |
+| Combined pipeline (including earlier xLODGen and TexGen samples) | 19,669,873,599 | 11,147,532,310 | 43.3% |
+
+The measured output supersedes the earlier rough historical estimates for this sample. Treat it as a provisional normal-output benchmark pending explicit integrity/deployment confirmation. The corrupt archive was about 40.7% of the new archive's size, but different compression methods/settings prevent interpreting that as a fraction of generated assets recovered.
+
+Holding the new uncompressed and compressed DynDOLOD outputs simultaneously requires 20.66 GB of logical file storage, before temporary overhead. The earlier post-failure 18 GB free reading does not establish available space at failure, but storage pressure is a strong hypothesis. Neither the restart nor the new packaging method isolates the original cause. Actual peak working space remains unmeasured. Check per-volume free space continuously; external processes and dynamic pagefile growth can consume space after preflight. Do not change system paging settings automatically.
+
 ## Incident C: diagnostic triage
 
 The second session's log contains 162 tagged errors: 152 non-power-of-two texture-resolution messages, 7 unresolved FormIDs associated with one reference, 2 missing Papyrus scripts, and 1 archive processing error. Additionally, 59 parser error lines concern unexpected/out-of-order container subrecords in two records; about 335 tagged warning occurrences (nested markers may affect raw counts). Most warnings repeat texture dimensions, misplaced references and other recurring conditions. Counts are occurrences, not independent defects.
