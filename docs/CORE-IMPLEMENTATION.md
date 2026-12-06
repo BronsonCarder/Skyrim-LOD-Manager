@@ -27,4 +27,4 @@ Tests cover sequencing, retry classification and budgets, failure signatures, pr
 3. Implement output manifests, independent archive packaging/verification and per-volume storage monitoring; include large/ZIP64 and injected-failure tests.
 4. Connect native tool adapters and Vortex bridge only after their contracts can enforce checkpoints and safely reconcile actual side effects. Validate remaining live feasibility gates on the normal patching workflow.
 
-The core does not yet execute generators, delete files, compress output, contact Vortex, monitor disk space or detect actual external process state.
+Subsequent increments: [Diagnostic engine](DIAGNOSTIC-ENGINE.md) and [Output and archive transactions](OUTPUT-TRANSACTIONS.md). These implement standalone diagnostic arbitration and manifest-backed ZIP packaging/verification. They are not yet wired into a live coordinator. The core does not yet execute generators, delete generated files, contact Vortex, monitor disk space or detect actual external process state.
