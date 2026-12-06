@@ -1,4 +1,6 @@
 using LODManager.Core;
+using System.Collections.Immutable;
+using System.IO.Compression;
 
 var passed = 0;
 var failed = 0;
@@ -300,6 +302,185 @@ Test("TexGen completion allows exit only and cannot satisfy DynDOLOD", () =>
     Check(GeneratorDiagnostics.Decide(attempt, Generator.TexGen, o, texHeader, false, Array.Empty<string>()).State == ObservedState.AwaitingExit);
     Check(Decide(o).State == ObservedState.Unconfirmed);
 });
+
+// Archive tests use only isolated, disposable fixtures; no game files or Vortex.
+void WithOutput(Action<string, string> action)
+{
+    var folder = Path.Combine(Path.GetTempPath(), "lod-archive-test-" + Guid.NewGuid().ToString("N"));
+    var source = Path.Combine(folder, "output");
+    Directory.CreateDirectory(Path.Combine(source, "meshes", "lod"));
+    File.WriteAllText(Path.Combine(source, "DynDOLOD.esp"), "123456789");
+    File.WriteAllBytes(Path.Combine(source, "meshes", "lod", "test.bto"), new byte[] { 0, 1, 2, 3, 4 });
+    try { action(source, Path.Combine(folder, "patch.zip")); }
+    finally { Directory.Delete(folder, recursive: true); }
+}
+void MakeZip(string path, params (string Name, string Content)[] entries)
+{
+    using var file = File.Create(path);
+    using var zip = new ZipArchive(file, ZipArchiveMode.Create);
+    foreach (var item in entries)
+    {
+        using var target = zip.CreateEntry(item.Name).Open();
+        var bytes = System.Text.Encoding.UTF8.GetBytes(item.Content);
+        target.Write(bytes);
+    }
+}
+Test("capture exact manifest with known SHA-256 and CRC32", () => WithOutput((source, _) =>
+{
+    var manifest = OutputArchives.Capture(source, new[] { "DynDOLOD.esp" });
+    Check(manifest.Files.Length == 2 && manifest.TotalBytes == 14);
+    var plugin = manifest.Files.Single(f => f.Path == "DynDOLOD.esp");
+    Check(plugin.Sha256 == "15E2B0D3C33891EBB0F1EF609EC419420C20E320CE94C65FBC8C3312448EB225");
+    Check(plugin.Crc32 == 0xCBF43926);
+    Check(manifest.Fingerprint == OutputArchives.Capture(source).Fingerprint);
+}));
+Test("required output must exist and be nonempty", () => WithOutput((source, _) =>
+{
+    Throws<InvalidDataException>(() => OutputArchives.Capture(source, new[] { "Occlusion.esp" }));
+    File.WriteAllBytes(Path.Combine(source, "Occlusion.esp"), Array.Empty<byte>());
+    Throws<InvalidDataException>(() => OutputArchives.Capture(source, new[] { "Occlusion.esp" }));
+}));
+Test("successful package preserves original output and verifies after reopening", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    var receipt = OutputArchives.Package(source, manifest, archive);
+    Check(File.Exists(archive) && receipt.ArchiveBytes == new FileInfo(archive).Length);
+    Check(receipt.SourceBytes == 14 && receipt.FileCount == 2 && receipt.ManifestFingerprint == manifest.Fingerprint);
+    Check(OutputArchives.Verify(archive, manifest) == receipt);
+    Check(OutputArchives.Capture(source).Fingerprint == manifest.Fingerprint);
+    Check(!Directory.EnumerateFiles(Path.GetDirectoryName(archive)!, "*.partial").Any());
+}));
+Test("package never overwrites an existing archive", () => WithOutput((source, archive) =>
+{
+    File.WriteAllText(archive, "previous verified archive");
+    Throws<IOException>(() => OutputArchives.Package(source, OutputArchives.Capture(source), archive));
+    Check(File.ReadAllText(archive) == "previous verified archive");
+    Check(File.Exists(Path.Combine(source, "DynDOLOD.esp")));
+}));
+Test("reject destination inside source", () => WithOutput((source, _) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    string path = Path.Combine(source, "patch.zip");
+    Throws<InvalidOperationException>(() => OutputArchives.Package(source, manifest, path));
+    Check(!File.Exists(path));
+}));
+Test("changed source inventory prevents packaging", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    File.WriteAllText(Path.Combine(source, "unexpected.txt"), "extra");
+    Throws<InvalidDataException>(() => OutputArchives.Package(source, manifest, archive));
+    Check(!File.Exists(archive));
+    Check(File.Exists(Path.Combine(source, "unexpected.txt")));
+}));
+Test("same-size source mutation fails after partial archive creation; retry preserves generation", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    var target = Path.Combine(source, "meshes", "lod", "test.bto");
+    File.WriteAllBytes(target, new byte[] { 9, 9, 9, 9, 9 });
+    Throws<InvalidDataException>(() => OutputArchives.Package(source, manifest, archive));
+    Check(!File.Exists(archive));
+    Check(!Directory.EnumerateFiles(Path.GetDirectoryName(archive)!, "*.partial").Any());
+    Check(File.ReadAllBytes(target).SequenceEqual(new byte[] { 9, 9, 9, 9, 9 }));
+    File.WriteAllBytes(target, new byte[] { 0, 1, 2, 3, 4 });
+    Check(OutputArchives.Package(source, manifest, archive).FileCount == 2);
+}));
+Test("cancelled package preserves all source files", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    using var cts = new CancellationTokenSource();
+    cts.Cancel();
+    Throws<OperationCanceledException>(() => OutputArchives.Package(source, manifest, archive, cancellationToken: cts.Token));
+    Check(!File.Exists(archive) && OutputArchives.Capture(source).Fingerprint == manifest.Fingerprint);
+}));
+Test("truncated archive is rejected without touching source", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    OutputArchives.Package(source, manifest, archive);
+    using (var file = File.OpenWrite(archive)) file.SetLength(file.Length / 2);
+    Throws<InvalidDataException>(() => OutputArchives.Verify(archive, manifest));
+    Check(OutputArchives.Capture(source).Fingerprint == manifest.Fingerprint);
+}));
+Test("valid ZIP with missing entry is not complete", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    MakeZip(archive, ("DynDOLOD.esp", "123456789"));
+    Throws<InvalidDataException>(() => OutputArchives.Verify(archive, manifest));
+}));
+Test("valid ZIP with extra or duplicate entries is rejected", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    MakeZip(archive, ("DynDOLOD.esp", "123456789"), ("DynDOLOD.esp", "123456789"));
+    Throws<InvalidDataException>(() => OutputArchives.Verify(archive, manifest));
+    MakeZip(archive, ("DynDOLOD.esp", "123456789"), ("extra.txt", "extra"));
+    Throws<InvalidDataException>(() => OutputArchives.Verify(archive, manifest));
+}));
+Test("archive with correct content but corrupt central-directory CRC is rejected", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    OutputArchives.Package(source, manifest, archive, CompressionLevel.NoCompression);
+    byte[] bytes = File.ReadAllBytes(archive);
+    int central = -1;
+    for (int i = 0; i <= bytes.Length - 46; i++)
+        if (bytes[i] == 0x50 && bytes[i+1] == 0x4b && bytes[i+2] == 1 && bytes[i+3] == 2)
+        { central = i; break; }
+    Check(central >= 0);
+    bytes[central + 16] ^= 0x01;
+    File.WriteAllBytes(archive, bytes);
+    Throws<InvalidDataException>(() => OutputArchives.Verify(archive, manifest));
+}));
+Test("archive with same-length changed data is rejected even when ZIP metadata agrees with itself", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    OutputArchives.Package(source, manifest, archive, CompressionLevel.NoCompression);
+    using (var zip = ZipFile.Open(archive, ZipArchiveMode.Update))
+    {
+        zip.GetEntry("DynDOLOD.esp")!.Delete();
+        using var stream = zip.CreateEntry("DynDOLOD.esp").Open();
+        stream.Write(System.Text.Encoding.UTF8.GetBytes("987654321"));
+    }
+    Throws<InvalidDataException>(() => OutputArchives.Verify(archive, manifest));
+}));
+Test("reject unsafe paths and file-directory conflicts before archive creation", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    var sample = manifest.Files[0];
+    foreach (string bad in new[] { "../evil", "/absolute", "C:/evil", "a\\b", "a//b", "NUL.txt", "a/COM1", "a/../b", "a/space. ", "a/file:stream" })
+    {
+        var crafted = new OutputManifest(ImmutableArray.Create(sample with { Path = bad }));
+        Throws<InvalidDataException>(() => OutputArchives.Package(source, crafted, archive));
+    }
+    foreach (var names in new[] { new[] { "a", "A" }, new[] { "a", "a/b" }, new[] { "A/x", "a/y" } })
+    {
+        var crafted = new OutputManifest(names.Select(n => sample with { Path = n }).ToImmutableArray());
+        Throws<InvalidDataException>(() => OutputArchives.Package(source, crafted, archive));
+    }
+    Check(!File.Exists(archive));
+}));
+Test("archive traversal entry rejected without extracting anything", () => WithOutput((source, archive) =>
+{
+    var manifest = OutputArchives.Capture(source);
+    MakeZip(archive, ("DynDOLOD.esp", "123456789"), ("../escape.txt", "oops"));
+    Throws<InvalidDataException>(() => OutputArchives.Verify(archive, manifest));
+    Check(!File.Exists(Path.Combine(Path.GetDirectoryName(archive)!, "escape.txt")));
+}));
+Test("ZIP64 entry-count archive verifies all 65,536 entries", () => WithOutput((_, archive) =>
+{
+    const int count = 65536;
+    string emptyHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Array.Empty<byte>()));
+    var files = ImmutableArray.CreateBuilder<OutputFile>(count);
+    using (var output = File.Create(archive))
+    using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+    {
+        for (int i = 0; i < count; i++)
+        {
+            string name = $"meshes/lod/{i:D5}.bto";
+            zip.CreateEntry(name, CompressionLevel.NoCompression);
+            files.Add(new(name, 0, emptyHash, 0));
+        }
+    }
+    var receipt = OutputArchives.Verify(archive, new OutputManifest(files.MoveToImmutable()));
+    Check(receipt.FileCount == count && receipt.SourceBytes == 0);
+}));
 
 Console.WriteLine($"{passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
